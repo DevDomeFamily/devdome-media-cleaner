@@ -88,6 +88,13 @@
         document.querySelectorAll('.mc-progress-eta').forEach(function (eta) {
             eta.textContent = fmtEta(p.eta);
         });
+        if (p.status === 'paused' || p.status === 'running') { // the button says what the job is doing, also for a job found paused when the page opens
+            document.querySelectorAll('.mc-pause-btn').forEach(function (b) {
+                if (b.disabled) { return; } // a press is on its way: its own answer sets the label
+                b.setAttribute('data-paused', p.status === 'paused' ? '1' : '0');
+                b.textContent = p.status === 'paused' ? (I18N.resume || 'Resume') : (I18N.pause || 'Pause');
+            });
+        }
     }
     function markDone(label) {
         document.querySelectorAll('.mc-progress-wrap').forEach(function (wrap) { wrap.classList.add('is-done'); });
@@ -397,6 +404,7 @@
         btn.addEventListener('click', function () {
             if (!confirm(I18N.confirmClearHistory || 'Clear the batch list? Everything with nothing left to restore is removed.')) { return; }
             api('clear-trash-history', 'POST', {}).then(function (res) {
+                if (!res.ok) { alert((res.data && res.data.message) || 'The batch list could not be cleared. Nothing was changed.'); return; }
                 var ids = (res.data && res.data.ids) || [];
                 document.querySelectorAll('[data-dd-panel="trash"] tbody tr').forEach(function (tr) {
                     var cell = tr.querySelector('td');

@@ -101,7 +101,7 @@ function devdsame_ability_progress_schema()
         'active'    => array('type' => 'boolean', 'description' => 'A job is running or paused.'),
         'type'      => array('type' => 'string', 'description' => 'scan, preview, trash, restore, delete, backup or backup_restore.'),
         'scope'     => array('type' => 'string', 'description' => 'library, disk or full.'),
-        'status'    => array('type' => 'string', 'description' => 'idle, running, paused, completed, cancelled or failed.'),
+        'status'    => array('type' => 'string', 'description' => 'idle, running, paused, completed or error.'),
         'phase'     => array('type' => 'string'),
         'processed' => array('type' => array('integer', 'null')),
         'total'     => array('type' => array('integer', 'null')),
@@ -343,7 +343,7 @@ function devdsame_register_abilities()
 
     $reg('devdome-safe-media-cleaner/clear-trash-history', __('Clear the Recycle Bin batch list', 'devdome-safe-media-cleaner'),
         __('Remove the finished batches from the Recycle Bin list on this WordPress site: batches that were fully restored, permanently deleted or ended empty. Batches that still hold restorable files are always kept, so no file is lost. Same as the Clear batch list button in wp-admin.', 'devdome-safe-media-cleaner'),
-        $empty_input,
+        array('type' => 'object', 'properties' => array('confirm' => $confirm), 'required' => array('confirm'), 'additionalProperties' => false),
         array('type' => 'object', 'properties' => array('cleared' => array('type' => 'integer'), 'ids' => array('type' => 'array', 'items' => array('type' => 'integer')))),
         'devdsame_ability_clear_history', 'destroy');
 
@@ -800,6 +800,10 @@ function devdsame_ability_delete_batch($input = array())
 
 function devdsame_ability_clear_history($input = array())
 {
+    $input = is_array($input) ? $input : array();
+    if (!isset($input['confirm']) || $input['confirm'] !== true) {
+        return new WP_Error('devdsame_confirm_required', __('This cannot be undone. Pass confirm: true to proceed.', 'devdome-safe-media-cleaner'));
+    }
     $ids = devdsame_clear_trash_history();
     if ($ids === null) {
         return new WP_Error('devdsame_db_write', __('The batch list could not be cleared (database error). Nothing was changed.', 'devdome-safe-media-cleaner'));

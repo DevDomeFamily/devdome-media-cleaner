@@ -57,7 +57,10 @@ if (!function_exists('devdcorev1_ability_get_connection')) {
                 );
             }
         }
-        $connected = !empty($state['ok']);
+        // A moved or cloned site is not connected, whatever the copied rows say (core 1.7.18, audit CORE-P1-22).
+        $stale     = function_exists('devdcorev1_identity_stale') ? devdcorev1_identity_stale() : ($stored !== '' && $home !== '' && $stored !== $home); // asked where the identity lives (Codex round 4); a sharing blog reads the network's id and has the network's host
+        $ended     = function_exists('devdcorev1_identity_rev_covers') && !devdcorev1_identity_rev_covers(get_option('devdcorev1_conn_rev', '')); // a Disconnect on another blog of the network (Codex round 1)
+        $connected = !empty($state['ok']) && !$stale && !$ended;
         $slug = defined('DEVDCOREV1_TOOLS_MENU_SLUG') ? DEVDCOREV1_TOOLS_MENU_SLUG : 'devdome-tools';
         return array(
             'connected'    => $connected,
@@ -65,7 +68,7 @@ if (!function_exists('devdcorev1_ability_get_connection')) {
             'plan'         => ($connected && !empty($state['plan'])) ? (string) $state['plan'] : '',
             'site_id'      => $site_id,
             // true when the stored identity is not this site's host (the site moved): the hub resets it on its next load.
-            'identity_stale' => (!(function_exists('devdcorev1_shared_identity') && devdcorev1_shared_identity()) && $stored !== '' && $home !== '' && $stored !== $home),
+            'identity_stale' => $stale,
             'core_version' => defined('DEVDCOREV1_VERSION') ? (string) DEVDCOREV1_VERSION : '',
             'plugins'      => $plugins,
             // Where a human completes the connection (the hub's Connect button); empty once connected.

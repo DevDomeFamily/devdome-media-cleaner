@@ -2,13 +2,13 @@
 Contributors: devdome
 Tags: media cleaner, unused images, orphan images, unused attachments, media trash
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.7
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Find unused images and orphan images, remove duplicate images from the WordPress media library. Safe trash and recovery workflow.
+Free. Find unused images and orphan images, remove duplicate images from the WordPress media library. Safe trash and recovery workflow.
 
 == Description ==
 
@@ -269,6 +269,15 @@ Those two build inputs are not included in the distributed package. Ask for them
 
 == Changelog ==
 
+= 1.2.0 =
+* Shared DevDome library 1.7.18.
+* The Pause button shows the right label for a job that is found paused when the page opens.
+* The ability that clears the Recycle Bin batch list needs confirm: true.
+* The disk scan no longer lists the preview images of a PDF as orphan files.
+* An image referenced only inside a JSON value counts as used.
+* An image referenced in an option through a CDN address counts as used.
+* Clear batch list shows the server's message when it is refused.
+
 = 1.1.7 =
 
 * Overview: the five library numbers (total, used, unused, possible cleanup, duplicates) sit in one row.
@@ -332,6 +341,9 @@ Those two build inputs are not included in the distributed package. Ask for them
 * Bundled DevDome core updated to 1.6.2: the DevDome Dashboard shows the new Affiliate Manager logo.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+The Pause button shows the right label for a paused job, and the shared DevDome library 1.7.18.
 
 = 1.1.7 =
 Shared DevDome library 1.7.16 (connect request valid for 60 minutes). Scans and deletions are unaffected.

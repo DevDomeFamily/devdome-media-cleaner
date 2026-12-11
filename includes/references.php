@@ -87,6 +87,10 @@ function devdsame_haystack_append(&$haystack, &$truncated, $cap, $chunk)
     if ($truncated) {
         return;
     }
+    // JSON-encoded values carry their slashes escaped (2024\/01\/pic.jpg): matched as plain paths.
+    if (strpos($chunk, '\\/') !== false) {
+        $chunk = preg_replace('#\\\\+/#', '/', $chunk);
+    }
     $haystack .= $chunk;
     if (strlen($haystack) >= $cap) {
         $truncated = true;
@@ -363,7 +367,8 @@ function devdsame_collect_options(&$ids, &$haystack, &$truncated = false, $cap =
             }
             $lv = strtolower($v);
             $has_url = strpos($lv, $needle) !== false;
-            if ($has_url) {
+            // A CDN-mapped URL need not hold the uploads folder name: an image extension counts too (as in the meta sweep).
+            if ($has_url || preg_match('/\.(?:jpe?g|png|gif|webp|svg|avif)/', $lv)) {
                 devdsame_collect_ids_from_content($v, $ids);
                 devdsame_haystack_append($haystack, $truncated, $cap, "\n" . $lv);
             }

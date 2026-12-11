@@ -133,7 +133,10 @@ if (!function_exists('devdcorev1_error_report_handle')) {
             }
             $log[] = substr($redact(sanitize_textarea_field((string) $l)), 0, 300);
         }
-        $state = function_exists('devdcorev1_connection_state') ? devdcorev1_connection_state(false, false) : array();
+        // A moved or cloned site that has not been reset yet still holds the OLD host's identity (core 1.7.18, audit
+        // CORE-P1-2): its report carries no site id and no account, and no account check is made with those credentials.
+        $stale = function_exists('devdcorev1_identity_stale') && devdcorev1_identity_stale();
+        $state = (!$stale && function_exists('devdcorev1_connection_state')) ? devdcorev1_connection_state(false, false) : array();
         $host  = (string) wp_parse_url(home_url(), PHP_URL_HOST);
         $body  = array(
             'plugin'       => $plugin,
@@ -147,7 +150,7 @@ if (!function_exists('devdcorev1_error_report_handle')) {
             'screen'       => substr($screen, 0, 200),
             'log'          => $log,
             'site'         => $host,
-            'site_id'      => (string) get_option('devdcorev1_site_id', ''),
+            'site_id'      => $stale ? '' : (string) get_option('devdcorev1_site_id', ''),
             'account_id'   => is_array($state) && !empty($state['account_id']) ? (string) $state['account_id'] : '',
             'admin_email'  => sanitize_email((string) get_option('admin_email', '')),
         );

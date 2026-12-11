@@ -20,7 +20,7 @@ if (defined('DEVDCOREV1_LOADED')) {
     return; // a higher/equal version already loaded the library
 }
 define('DEVDCOREV1_LOADED', true);
-define('DEVDCOREV1_VERSION', '1.7.17');
+define('DEVDCOREV1_VERSION', '1.7.18');
 
 if (!defined('DEVDCOREV1_FEED_ENDPOINT')) {
     define('DEVDCOREV1_FEED_ENDPOINT', 'https://api.devdome.com/bot-protection');
@@ -97,9 +97,22 @@ if (!function_exists('devdcorev1_get_feeds')) {
         if (!is_wp_error($r3) && (int) wp_remote_retrieve_response_code($r3) === 200) {
             $d3 = json_decode(wp_remote_retrieve_body($r3), true);
             if (is_array($d3) && !empty($d3['cidrs']) && is_array($d3['cidrs'])) {
-                $idx = devdcorev1_build_cidr_index(array_values(array_filter(array_map('trim', $d3['cidrs']))));
-                $feeds['drop_v4'] = $idx['v4']; // sorted [base64(start),base64(end)] packed pairs
-                $feeds['drop_v6'] = $idx['v6']; // [base64(packed prefix), bits]
+                // Text lines only (Codex round 1): a nested value used to reach trim() and end the request on PHP 8.
+                $lines = array();
+                foreach ($d3['cidrs'] as $line) {
+                    if (is_string($line) && '' !== trim($line)) {
+                        $lines[] = trim($line);
+                    }
+                }
+                $idx = $lines ? devdcorev1_build_cidr_index($lines) : array('v4' => array(), 'v6' => array());
+                // A list in which no line is a range is a broken answer: the index of the last good one stays.
+                // Each address family on its own (Codex round 2): a family whose lines are all broken keeps its old index.
+                if (!empty($idx['v4'])) {
+                    $feeds['drop_v4'] = $idx['v4']; // sorted [base64(start),base64(end)] packed pairs
+                }
+                if (!empty($idx['v6'])) {
+                    $feeds['drop_v6'] = $idx['v6']; // [base64(packed prefix), bits]
+                }
             }
         }
 
@@ -133,7 +146,8 @@ if (!function_exists('devdcorev1_get_feeds')) {
     {
         // WP.org builds NEVER sync the bot feeds — no plugin in that distribution consumes
         // them, and the readme discloses account-connect as email-alerts only.
-        return defined('DEVDCOREV1_WPORG_BUILD') && DEVDCOREV1_WPORG_BUILD;
+        // Both marker names the packager can write (Codex round 2).
+        return (defined('DEVDCOREV1_WPORG_BUILD') && DEVDCOREV1_WPORG_BUILD) || (defined('DEVDOME_WPORG_BUILD') && DEVDOME_WPORG_BUILD);
     }
     function devdcorev1_maybe_schedule()
     {
@@ -638,6 +652,9 @@ if (!function_exists('devdcorev1_get_feeds')) {
                 continue;
             }
             list($net, $bits) = explode('/', $cidr, 2);
+            if (!ctype_digit((string) $bits)) {
+                continue; // "1.2.3.0/" or "/x" is a broken line, not /0 = every address (core 1.7.18, audit CORE-P1-12)
+            }
             $bits = (int) $bits;
             $packed = @inet_pton($net);
             if ($packed === false) {
@@ -756,22 +773,35 @@ if (!function_exists('devdcorev1_get_feeds')) {
     require_once __DIR__ . '/hub-error-report.php'; // "Report this error" button + admin-ajax sender, core 1.7.0
     require_once __DIR__ . '/abilities.php'; // devdome-tools/get-connection (WP 6.9+ Abilities API), core 1.7.0
     require_once __DIR__ . '/hub-bug-hint.php'; // one-time "Report a bug" bubble, once per user across the suite
-    if (file_exists(__DIR__ . '/hub-update-heal.php')) { // self-hosted builds only: wp.org strips it (review 27 Sep 2026, no hooks on the updater)
-        require_once __DIR__ . '/hub-update-heal.php'; // updates work on root-owned plugin folders, core 1.7.2
+    /*
+     * Optional modules. A build may leave each of these out:
+     *   hub-update-heal.php       self-hosted builds only: wp.org strips it (review 27 Sep 2026, no hooks on the updater)
+     *   hub-install.php           absent from the WordPress.org build (.wporg-strip): a wp.org-distributed plugin must
+     *   hub-install-selfhost.php  never install or activate other plugins itself (hub.php links out when absent)
+     *   hub-telemetry.php         only a plugin that offers the "Help improve DevDome" box ships it (zip audit 2026-10-19)
+     * One copy of the library wins for the whole site, so a plugin that ships a module used to lose it whenever a
+     * plugin without it won (core 1.7.18, audit CORE-P1-9 / P2-7). Each module is now taken from this copy, else from
+     * the newest registered copy that ships it: the file always comes from a plugin whose own build includes it.
+     */
+    foreach (array('hub-update-heal.php', 'hub-install.php', 'hub-install-selfhost.php', 'hub-telemetry.php') as $devdcorev1_m) {
+        $devdcorev1_f = __DIR__ . '/' . $devdcorev1_m;
+        if (!is_readable($devdcorev1_f) && function_exists('devdcorev1_loader_copies')) {
+            foreach (devdcorev1_loader_copies() as $devdcorev1_c) {
+                // The installers only from a copy of this version or newer (Codex round 2): an older one installs
+                // without the signature check and activates on Install.
+                // The update healer too (single-site pass 1): an older one refuses updates this version leaves to WordPress.
+                if ((0 === strpos($devdcorev1_m, 'hub-install') || 'hub-update-heal.php' === $devdcorev1_m) && version_compare($devdcorev1_c[0], '1.7.18', '<')) {
+                    continue;
+                }
+                if (is_readable($devdcorev1_c[1] . '/' . $devdcorev1_m)) {
+                    $devdcorev1_f = $devdcorev1_c[1] . '/' . $devdcorev1_m;
+                    break;
+                }
+            }
+        }
+        if (is_readable($devdcorev1_f)) {
+            require_once $devdcorev1_f;
+        }
     }
-    // Absent from the WordPress.org build (.wporg-strip): a wp.org-distributed
-    // plugin must never install or activate other plugins on the user's behalf, so the
-    // hub links out to the product page instead (hub.php falls back when absent).
-    if (file_exists(__DIR__ . '/hub-install.php')) {
-        require_once __DIR__ . '/hub-install.php';
-    }
-    if (file_exists(__DIR__ . '/hub-install-selfhost.php')) {
-        require_once __DIR__ . '/hub-install-selfhost.php';
-    // Opt-in "Help improve DevDome" usage reports, core 1.7.12. Only a plugin that offers the box ships the
-    // file (zip audit 2026-10-19: the others strip lib/devdome-core/hub-telemetry.php through .wporg-strip, so
-    // no zip carries an endpoint its readme does not disclose); the loader must not fatal without it.
-    if (file_exists(__DIR__ . '/hub-telemetry.php')) {
-        require_once __DIR__ . '/hub-telemetry.php';
-    }
-    }
+    unset($devdcorev1_m, $devdcorev1_f, $devdcorev1_c);
 }

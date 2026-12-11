@@ -29,6 +29,22 @@ if (!defined('DEVDCOREV1_TOOLS_MENU_SLUG')) {
  */
 function devdcorev1_hub_catalog()
 {
+    $list = devdcorev1_hub_catalog_bundled();
+    // The live list comes from devdome.com (names, descriptions, links, logos, versions) so an
+    // old bundled core still shows the current plugin lineup. The bundled list is the offline fallback
+    // AND the only source of installer identity: wporg_slug / plugin_file are compiled in there and
+    // are never taken from the network (the sanitizer drops them), so a wrong or tampered catalog can
+    // only change what a card says, never which WordPress.org plugin an Install click fetches.
+    foreach (devdcorev1_hub_remote_catalog() as $slug => $row) {
+        unset($row['wporg_slug'], $row['plugin_file']); // also covers a catalog cached by an older core
+        $list[$slug] = isset($list[$slug]) && is_array($list[$slug]) ? array_merge($list[$slug], $row) : $row;
+    }
+    return apply_filters('devdcorev1_hub_catalog', $list);
+}
+
+/** The list compiled into this library, nothing from the network: the only plugins an installer may act on. */
+function devdcorev1_hub_catalog_bundled()
+{
     // wporg_slug: set ONLY for plugins published on WordPress.org (enables one-click Install).
     // listed: public-catalog flag — an entry only renders as an "available" promo tile when true
     // (installed plugins always show). Flip to true when a plugin is released; never delete entries.
@@ -49,16 +65,7 @@ function devdcorev1_hub_catalog()
         'devdome-admin-cleaner'    => array('name' => 'Admin Cleaner',    'icon' => 'dashicons-hidden',      'desc' => 'Hide admin nags, declutter the dashboard &amp; create safer client screens.', 'get_url' => 'https://devdome.com/wp-plugins/',    'position' => 90,  'wporg_slug' => '', 'listed' => false, 'plugin_file' => 'devdome-admin-cleaner/devdome-admin-cleaner.php'),
         'devdome-backup-migration' => array('name' => 'Backup &amp; Recovery', 'icon' => 'dashicons-backup', 'desc' => 'Reversible updates: a restore point, verify &amp; auto-rollback on every update.', 'get_url' => 'https://devdome.com/wp-plugins/', 'position' => 100, 'wporg_slug' => '', 'listed' => false, 'plugin_file' => 'devdome-backup-migration/devdome-backup-migration.php'),
     );
-    // The live list comes from devdome.com (names, descriptions, links, logos, versions) so an
-    // old bundled core still shows the current plugin lineup. The list above is the offline fallback
-    // AND the only source of installer identity: wporg_slug / plugin_file are compiled in here and
-    // are never taken from the network (the sanitizer drops them), so a wrong or tampered catalog can
-    // only change what a card says, never which WordPress.org plugin an Install click fetches.
-    foreach (devdcorev1_hub_remote_catalog() as $slug => $row) {
-        unset($row['wporg_slug'], $row['plugin_file']); // also covers a catalog cached by an older core
-        $list[$slug] = isset($list[$slug]) && is_array($list[$slug]) ? array_merge($list[$slug], $row) : $row;
-    }
-    return apply_filters('devdcorev1_hub_catalog', $list);
+    return $list;
 }
 
 /**
@@ -70,8 +77,13 @@ function devdcorev1_hub_catalog_consented()
     if ('' === (string) get_option('devdcorev1_site_token', '')) {
         return false;
     }
+    if (function_exists('devdcorev1_identity_stale') && devdcorev1_identity_stale()) {
+        return false; // a copied connection of another host is nobody's consent here (1.7.18, audit CORE-P2-12)
+    }
     $state = get_option('devdcorev1_conn_state', array());
-    return is_array($state) && !empty($state['ok']);
+    // ...and a connection that a Disconnect elsewhere on the network ended is no consent either (Codex round 1).
+    return is_array($state) && !empty($state['ok'])
+        && (!function_exists('devdcorev1_identity_rev_covers') || devdcorev1_identity_rev_covers(get_option('devdcorev1_conn_rev', '')));
 }
 
 /** Where the live catalog lives. A plain JSON file, fetched at most once every 12 hours. */
@@ -547,9 +559,10 @@ function devdcorev1_hub_render_default()
     // (is_plugin_active() is there: this is a wp-admin screen, core loads its plugin functions itself.)
     $inactive  = array();
     $available = array();
+    $on_disk   = get_plugins(); // the installed plugins by main file, as WordPress itself lists them
     foreach ($not_inst as $r) {
         $pf = $r['plugin_file'];
-        if ($pf && file_exists(WP_PLUGIN_DIR . '/' . $pf) && !is_plugin_active($pf)) {
+        if ($pf && isset($on_disk[$pf]) && !is_plugin_active($pf)) {
             $inactive[] = $r;
         } elseif (!empty($r['listed'])) {
             $available[] = $r; // unreleased plugins stay out of the public promo list
@@ -582,6 +595,12 @@ function devdcorev1_hub_render_default()
     // devdcorev1_connection_state). The Connect button posts to admin-post so the opt-in is a
     // real nonce-checked user action (devdcorev1_hub_handle_connect_go), never a bare link.
     $conn_state        = devdcorev1_connection_state();
+    // A blog connected by the shared answer alone has no rows of its own yet (Codex round 7): one check now writes
+    // them. Made BEFORE anything is printed (Codex round 8), so the account named on the screen and the account
+    // the form below is bound to are one and the same answer.
+    if (!empty($conn_state['ok']) && '' === (string) get_option('devdcorev1_account_id', '') && !empty($conn_state['account_id']) && !get_transient('devdcorev1_conn_backoff')) {
+        $conn_state = devdcorev1_connection_state(true);
+    }
     $connected         = !empty($conn_state['ok']);
     $connect_dismissed = (bool) get_option('devdcorev1_hub_connect_dismissed', 0);
     $dismiss_url = wp_nonce_url(add_query_arg(array('page' => DEVDCOREV1_TOOLS_MENU_SLUG, 'devdcorev1_hub_dismiss_connect' => 1), admin_url('admin.php')), 'devdcorev1_hub_dismiss');
@@ -622,6 +641,10 @@ function devdcorev1_hub_render_default()
                 <div style="margin:0 0 14px;padding:11px 16px;border:1px solid #e5e7eb;border-radius:10px;background:#fff;color:#374151;font-weight:600;">Disconnected. This site is no longer linked to a DevDome account.</div>
             <?php elseif ('disconnect-failed' === $ddacct) : ?>
                 <div style="margin:0 0 14px;padding:11px 16px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;color:#991b1b;font-weight:600;">Not disconnected: the connection could not be cleared on this site (database error, or it verified as still connected). Nothing changed; try again, and check the database with your host if it keeps happening.</div>
+            <?php elseif ('care-on' === $ddacct) : ?>
+                <div style="margin:0 0 14px;padding:11px 16px;border:1px solid #e5e7eb;border-radius:10px;background:#fff;color:#374151;font-weight:600;">Done. This site now shares its update, login and backup counts with your DevDome account. Disconnect ends it.</div>
+            <?php elseif ('care-failed' === $ddacct) : ?>
+                <div style="margin:0 0 14px;padding:11px 16px;border:1px solid #fecaca;border-radius:10px;background:#fef2f2;color:#991b1b;font-weight:600;">Not saved: the connection changed since this page was opened, DevDome did not answer, or the database did not keep the change. Reload this page to see what is shared now, then try again.</div>
             <?php elseif ('disconnected-local' === $ddacct) : ?>
                 <div style="margin:0 0 14px;padding:11px 16px;border:1px solid #f59e0b;border-radius:10px;background:#fffbeb;color:#92400e;font-weight:600;">Disconnected on this site, but the DevDome account server could not be reached, so the account may still list this site. Remove it from your account at devdome.com, or reconnect and disconnect again.</div>
             <?php endif; ?>
@@ -655,13 +678,13 @@ function devdcorev1_hub_render_default()
                     <span class="ddh-ci">DD</span>
                     <div class="ddh-cbody">
                         <strong>Connect this site to your DevDome account</strong>
-                        <span>Connect sends your domain, site token, active DevDome plugins and their versions, and the DevDome library, WordPress and PHP versions to api.devdome.com and analytics.devdome.com with the recurring account checks. Nothing about users, content or visitors. See each plugin&rsquo;s readme, External services, for details. <a href="https://devdome.com/privacy-policy" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Privacy Policy</a> &middot; <a href="https://devdome.com/terms-of-service" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Terms of Service</a></span>
+                        <span>Connect sends your domain, site token, active DevDome plugins and their versions, the DevDome library, WordPress and PHP versions, and three site care figures (how many plugin, theme and WordPress updates are waiting, how many logins failed in the last 24 hours when DevDome Activity Log is active, and the time of the last backup when DevDome Backup is active) to api.devdome.com and analytics.devdome.com with the recurring account checks. Nothing about users, content or visitors. See each plugin&rsquo;s readme, External services, for details. <a href="https://devdome.com/privacy-policy" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Privacy Policy</a> &middot; <a href="https://devdome.com/terms-of-service" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Terms of Service</a></span>
                     </div>
                     <div class="ddh-cctl">
                         <div class="ddh-cpanel">
                             <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:0;">
                                 <input type="hidden" name="action" value="devdcorev1_connect_go">
-                                <input type="hidden" name="devdcorev1_inventory" value="1"><?php // printed only beside the disclosure above: this press carries the inventory permission ?>
+                                <input type="hidden" name="devdcorev1_inventory" value="2"><?php // printed only beside the disclosure above: this press carries the inventory permission. 2 = the disclosure that names the site care figures (1.7.18) ?>
                                 <?php wp_nonce_field('devdcorev1_connect_go'); ?>
                                 <button type="submit" class="ddh-btn ddh-btn-solid ddh-cgo">Connect your DevDome account</button>
                             </form>
@@ -703,6 +726,24 @@ function devdcorev1_hub_render_default()
                 <div class="ddh-cbody" style="margin-top:10px;padding-top:10px;border-top:1px solid #e5e7eb;">
                     <strong>Analytics is not installed on this site</strong>
                     <span>The site is connected, but without the free DevDome Analytics plugin no visit is recorded and the traffic dashboard on devdome.com stays empty. <a href="<?php echo esc_url($an_url); ?>">Install Analytics</a></span>
+                </div>
+                <?php endif; ?>
+                <?php
+                // Core 1.7.18: a site connected before the Connect text named the site care figures does not send them.
+                // Its administrator can add them here, under the same words a new Connect shows. Off until pressed.
+                // Shown only for the account printed above (Codex round 8): the form is bound to the account this
+                // blog stores, and where that is not the one on the screen nothing can be agreed to.
+                $care_v    = function_exists('devdcorev1_inventory_consent_version') ? devdcorev1_inventory_consent_version() : 2;
+                $care_acct = (string) get_option('devdcorev1_account_id', '');
+                if ($care_v < 2 && '' !== $care_acct && $care_acct === (string) $conn_state['account_id'] && function_exists('devdcorev1_hub_handle_care') && current_user_can(devdcorev1_connect_cap())) : ?>
+                <div class="ddh-cbody ddh-care">
+                    <strong>Also share update, login and backup counts</strong>
+                    <span><?php echo esc_html(devdcorev1_care_text($care_v)); ?> <a href="https://devdome.com/privacy-policy" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Privacy Policy</a> &middot; <a href="https://devdome.com/terms-of-service" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline;">Terms of Service</a></span>
+                    <form method="post" action="" style="margin:8px 0 0;">
+                        <?php wp_nonce_field('devdcorev1_care', '_ddcare'); ?>
+                        <input type="hidden" name="devdcorev1_care_for" value="<?php echo esc_attr(devdcorev1_care_binding($care_v)); ?>">
+                        <button type="submit" name="devdcorev1_care_on" value="1" class="ddh-btn ddh-btn-ghost">Share these counts</button>
+                    </form>
                 </div>
                 <?php endif; ?>
             </div>
@@ -859,6 +900,8 @@ function devdcorev1_hub_inline_css()
         .dd-app .ddh-cx:hover{color:#475569}
         .dd-app .ddh-sum{display:flex;align-items:stretch;background:#fff;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.05);margin-bottom:24px;overflow:hidden}
         .dd-app .ddh-sum-score{display:flex;align-items:center;gap:18px;padding:20px 24px;flex:none}
+        .dd-app .ddh-sum:has(.ddh-care){flex-wrap:wrap}
+        .dd-app .ddh-care{flex:0 0 100%;box-sizing:border-box;padding:16px 24px;border-top:1px solid #f3f4f6}
         .dd-app .ddh-sum-acct{display:flex;align-items:center;gap:14px;padding:20px 24px;flex:1;min-width:0;border-left:1px solid #f3f4f6}
         .dd-app .ddh-ci.on{background:#10b981;box-shadow:none}
         .dd-app .ddh-ring{position:relative;width:80px;height:80px;flex:none}
@@ -1091,8 +1134,15 @@ function devdcorev1_hub_handle_activate()
         }
     }
     $result = 'fail';
+    // The same two refusals as WordPress's own Plugins screen: the capability for THIS plugin, and a plugin that
+    // can only be active for a whole network is activated by a network administrator alone (activate_plugin()
+    // would turn a site administrator's click into a network activation).
+    if ($file !== '' && (!current_user_can('activate_plugin', $file)
+        || (is_multisite() && is_network_only_plugin($file) && !current_user_can('manage_network_plugins')))) {
+        wp_die(esc_html('You do not have permission to activate this plugin.'));
+    }
     if ($file !== '') {
-        if (file_exists(WP_PLUGIN_DIR . '/' . $file)) {
+        if (array_key_exists($file, get_plugins())) { // installed? asked from WordPress' own list of plugins
             $act = activate_plugin($file);
             $result = (is_wp_error($act) || !is_plugin_active($file)) ? 'fail' : 'activated'; // read back, never assumed (DeepSeek core round 1)
         }

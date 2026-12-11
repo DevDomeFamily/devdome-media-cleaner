@@ -68,8 +68,17 @@ function devdsame_attachment_files($attachment_id)
         $paths[] = $basedir . '/' . $subdir . $meta['original_image'];
     }
 
-    // Every registered intermediate size.
-    if (!empty($meta['sizes']) && is_array($meta['sizes']) && !empty($meta['file'])) {
+    // Every registered intermediate size. A non-image attachment (a PDF) has no $meta['file'], but its
+    // preview images sit next to the attached file: the folder is taken from that file instead.
+    $sizes_ok = !empty($meta['file']);
+    if (!$sizes_ok && $main) {
+        $main_rel = devdsame_path_to_relative($main);
+        if ($main_rel !== '') {
+            $subdir = strpos($main_rel, '/') === false ? '' : trailingslashit(dirname($main_rel));
+            $sizes_ok = true;
+        }
+    }
+    if (!empty($meta['sizes']) && is_array($meta['sizes']) && $sizes_ok) {
         foreach ($meta['sizes'] as $size) {
             if (!empty($size['file'])) {
                 $paths[] = $basedir . '/' . $subdir . $size['file'];

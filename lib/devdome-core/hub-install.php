@@ -68,7 +68,9 @@ if (!function_exists('devdcorev1_hub_install_actions')) {
         }
 
         // 2) One-click install from the DevDome update server (Pro / not-on-WP.org plugins).
-        if (function_exists('devdcorev1_hub_selfhost_install_enabled') && devdcorev1_hub_selfhost_install_enabled() && isset($catalog[$slug]) && devdcorev1_hub_can_install()) {
+        $bundled = function_exists('devdcorev1_hub_catalog_bundled') ? devdcorev1_hub_catalog_bundled() : array(); // the handler's own allowlist (1.7.18)
+        if (function_exists('devdcorev1_hub_selfhost_install_enabled') && devdcorev1_hub_selfhost_install_enabled() && isset($bundled[$slug]) && devdcorev1_hub_can_install()
+            && function_exists('devdcorev1_hub_selfhost_can_verify') && devdcorev1_hub_selfhost_can_verify()) {
             $url = wp_nonce_url(
                 add_query_arg(array('page' => DEVDCOREV1_TOOLS_MENU_SLUG, 'devdcorev1_hub_dl_install' => $slug), admin_url('admin.php')),
                 'devdcorev1_hub_dl_install_' . $slug

@@ -344,7 +344,7 @@ function devdsame_scan_items_page($args)
             'thumb'         => $thumb,
             'filename'      => wp_basename((string) $r['file_path']),
             'url'           => (string) $r['file_url'],
-            'edit_url'      => $attach_id ? get_edit_post_link($attach_id, 'raw') : '',
+            'edit_url'      => $attach_id ? (string) get_edit_post_link($attach_id, 'raw') : '',
             'size'          => (int) $r['file_size'],
             'size_h'        => size_format((int) $r['file_size']),
             'width'         => (int) $r['width'],
