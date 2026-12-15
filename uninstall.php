@@ -32,6 +32,7 @@ function devdsame_uninstall_site()
     delete_option('devdsame_hub_summary');
     delete_option('devdsame_tick_lock');
     delete_option('devdsame_tick_key');
+    delete_option('devdsame_settings_lock');
     delete_option('devdsame_rollback_stalls');
     delete_option('devdsame_migrated_ids'); // the one-time prefix-migration marker (1.1.6): it was autoloaded on every request after the plugin was gone
 

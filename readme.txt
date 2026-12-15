@@ -4,7 +4,7 @@ Tags: media cleaner, unused images, orphan images, unused attachments, media tra
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -268,6 +268,17 @@ One file is generated: `assets/devdome-tools-tw.css`, the admin screen's utility
 Those two build inputs are not included in the distributed package. Ask for them at https://devdome.com/contact and we will send them.
 
 == Changelog ==
+
+= 1.2.1 =
+* Save works again when a field that is hidden at the moment holds a value the browser does not accept. Before, pressing Save did nothing and gave no reason.
+* A value that cannot be stored as typed is named on the screen after the save. Before, it was changed silently, and a wrong size switched the growth alert off.
+* A CDN address or folder that is typed but not added yet is added when you press Save.
+* A save that fails in the database says so instead of naming an expired session, and then nothing is changed.
+* Settings changed in another tab or by an AI agent are no longer overwritten by an older open page: the save says so first. A form that reaches the server only in part is refused.
+* The alert size can be a part of a megabyte, as an AI agent can already set it.
+* Monitoring settings stay as they are when the settings are saved while no DevDome account is connected.
+* %20 and similar codes in a CDN address or a folder name are stored as typed.
+* Shared DevDome library 1.7.19.
 
 = 1.2.0 =
 * Shared DevDome library 1.7.18.

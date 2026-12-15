@@ -153,7 +153,7 @@ function devdsame_ability_settings_schema($for_input)
         'never_scan_folders'     => array('type' => 'array', 'items' => array('type' => 'string'), 'description' => 'Folders inside wp-content/uploads to skip entirely, relative, for example woocommerce_uploads or 2019.'),
         'email_notifications'    => array('type' => 'boolean', 'description' => 'Email alerts to the connected DevDome account address. Can only be turned on while the site is connected to a DevDome account.'),
         'notification_frequency_days' => array('type' => 'integer', 'enum' => array(1, 3, 7, 14, 30), 'description' => 'Minimum days between alert emails.'),
-        'unused_growth_alert_mb' => array('type' => 'number', 'minimum' => 0, 'description' => 'Alert when unused media grows beyond this many MB; 0 = off.'),
+        'unused_growth_alert_mb' => array('type' => 'number', 'minimum' => 0, 'maximum' => 1048576, 'description' => 'Alert when unused media grows beyond this many MB: 0.01 to 1048576 with at most two decimals; 0 = off.'),
     );
     if ($for_input) {
         $props['confirm'] = array('type' => 'boolean', 'default' => false, 'description' => 'Required true when a change lowers protection or adds risk: turning a protection off, lowering the confidence threshold or the recent-upload window, removing a never-scan folder, turning automatic permanent delete on or shortening it, or turning email notifications on. Ask the user first.');
@@ -901,23 +901,33 @@ function devdsame_ability_update_settings($input = array())
     }
     if (array_key_exists('unused_growth_alert_mb', $input)) {
         $mb = (float) $input['unused_growth_alert_mb'];
-        if ($mb < 0) {
-            return new WP_Error('devdsame_invalid', __('unused_growth_alert_mb cannot be negative.', 'devdome-safe-media-cleaner'));
+        if ($mb < 0 || ($mb > 0 && $mb < 0.01) || $mb > 1048576 || abs($mb - round($mb, 2)) > 0.000001) { // what the settings screen takes
+            return new WP_Error('devdsame_invalid', __('unused_growth_alert_mb must be 0 (off) or 0.01 to 1048576, with at most two decimals.', 'devdome-safe-media-cleaner'));
         }
         $writes['unused_growth_alert'] = $mb > 0 ? (int) round($mb * 1048576) : 0;
     }
     if (!$writes) {
         return new WP_Error('devdsame_empty', __('Pass at least one setting to change.', 'devdome-safe-media-cleaner'));
     }
+    foreach (array('scheduled_scan_days', 'unused_growth_alert') as $k) { // what the Settings screen shows while the switch is off
+        if (!empty($writes[$k])) {
+            $writes[$k . '_last'] = $writes[$k];
+        }
+    }
+    if (!devdsame_settings_lock(true)) {
+        return new WP_Error('devdsame_busy', __('Another save of these settings is running. Nothing was changed; try again.', 'devdome-safe-media-cleaner'));
+    }
     // Changes that lower protection or add risk need the user's explicit yes. The comparison
     // needs the REAL current values: a failed read would make every change look safe.
     unset($GLOBALS['devdsame_cache'], $GLOBALS['devdsame_db_failed']);
     devdsame_get_setting('confidence_threshold');
     if (!empty($GLOBALS['devdsame_db_failed'])) {
+        devdsame_settings_lock(false);
         return new WP_Error('devdsame_db_read', __('The current settings could not be read (database error); nothing was changed.', 'devdome-safe-media-cleaner'));
     }
     $risky = devdsame_ability_risky_changes($writes);
     if ($risky && (!isset($input['confirm']) || $input['confirm'] !== true)) {
+        devdsame_settings_lock(false);
         return new WP_Error('devdsame_confirm_required', sprintf(
             /* translators: %s: list of setting changes */
             __('These changes lower protection or add risk and need confirm: true after the user agreed: %s.', 'devdome-safe-media-cleaner'),
@@ -926,6 +936,7 @@ function devdsame_ability_update_settings($input = array())
     }
     // Written and read back (a lost write must not look like a success).
     $failed = devdsame_write_settings($writes);
+    devdsame_settings_lock(false);
     if ($failed) {
         return new WP_Error('devdsame_save_failed', sprintf(
             /* translators: %s: setting names */

@@ -153,6 +153,8 @@ function devdsame_activate($network_wide = false)
         'scheduled_scan'                => 'off',       // off | weekly | monthly
         'auto_delete_after_days'        => 0,           // 0 = off; 7 | 14 | 30
         'unused_growth_alert'           => 0,           // alert if unused grows beyond X bytes (0 = off)
+        'unused_growth_alert_last'      => 0,           // the size last set, kept while the alert is off (0 = never set)
+        'scheduled_scan_days_last'      => 0,           // the interval last set, kept while the scheduled scan is off
         'notification_frequency_days'   => 7,           // min days between alert emails (1|3|7|14|30)
         'metrics_optin'                 => 0,           // opt-in privacy-safe product metrics
         // headline counters / cached summary fields

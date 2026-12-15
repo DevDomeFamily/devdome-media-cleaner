@@ -279,6 +279,58 @@ JS;
 
 /* ----------------------------- save handlers ---------------------------- */
 
+/** Back to the Settings tab with a result flag (PRG). */
+function devdsame_settings_back($flag)
+{
+    devdsame_settings_lock(false);
+    devdsame_db_guard_end();
+    $url = add_query_arg(array_merge(array('page' => DEVDSAME_PAGE, 'mc_tab' => 'settings'), $flag), admin_url('admin.php'));
+    if (headers_sent() || !wp_safe_redirect($url)) { // something on this site stopped the redirect: never a blank page
+        wp_die('<p><a class="mc-continue" href="' . esc_url($url) . '">' . esc_html__('Continue to Safe Media Cleaner to see the result.', 'devdome-safe-media-cleaner') . '</a></p>', '', array('response' => 200));
+    }
+    exit;
+}
+
+/** True when every field that is always on the settings form arrived, as one value. */
+function devdsame_form_is_whole()
+{
+    foreach ($_POST as $value) { // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput -- the caller verified the nonce; compared only, nothing is stored here
+        if (!is_string($value)) {
+            return false;
+        }
+    }
+    foreach (array('mc_mark', 'mc_scheduled_scan_days', 'mc_auto_delete_days', 'mc_unused_growth_alert_mb', 'mc_recent_days', 'mc_confidence_threshold', 'mc_cdn_new', 'mc_cdn_mappings', 'mc_folders_new', 'mc_never_scan_folders') as $key) {
+        if (!isset($_POST[$key])) { // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput -- the caller verified the nonce; compared only, nothing is stored here
+            return false;
+        }
+    }
+    // Did the page show the email alerts? Then their field has to be here as well.
+    $notif = devdsame_posted('mc_notif_shown');
+    if (!in_array($notif, array('0', '1'), true) || ('1' === $notif && !isset($_POST['mc_notification_frequency_days']))) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the caller verified the nonce
+        return false;
+    }
+    return isset($_POST['mc_form_end']) && $_POST['mc_form_end'] === '1'; // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput -- the caller verified the nonce; compared only, nothing is stored here
+}
+
+/**
+ * A request whose body PHP threw away (larger than post_max_size) arrives without any field, a cut-off one without its
+ * button. The address says it is our form: it is answered, never ignored.
+ */
+function devdsame_cut_request()
+{
+    if ((empty($_POST) || (isset($_GET['mc_form']) && empty($_POST['devdsame_settings_save']))) && isset($_SERVER['REQUEST_METHOD'], $_GET['page']) && 'POST' === $_SERVER['REQUEST_METHOD'] && DEVDSAME_PAGE === $_GET['page'] && current_user_can(devdsame_capability())) { // phpcs:ignore WordPress.Security.NonceVerification -- nothing is read or written, the answer is a message
+        devdsame_db_guard_begin();
+        devdsame_settings_back(array('mc_err' => 'partial'));
+    }
+}
+add_action('admin_init', 'devdsame_cut_request');
+
+/** Bytes as the number of MB the form shows: two decimals, inside the range its field accepts (an older version stored less). */
+function devdsame_bytes_as_mb($bytes)
+{
+    return $bytes > 0 ? max(0.01, min(1048576, round($bytes / 1048576, 2))) : 0;
+}
+
 /** Settings tab save (self-POST, nonce + cap). */
 function devdsame_handle_settings_save()
 {
@@ -288,60 +340,129 @@ function devdsame_handle_settings_save()
     check_admin_referer('devdsame_settings', '_mcsn');
     devdsame_db_guard_begin(); // DESIGN.md 24: the redirect below carries mc_err=db when a query failed in here
 
+    // Only a COMPLETE form is saved: a cut-off one looks like emptied lists and switched-off options.
+    if (!devdsame_form_is_whole()) {
+        devdsame_settings_back(array('mc_err' => 'partial'));
+    }
+
     // No write after a failed read: the form may have been rendered from defaults.
     unset($GLOBALS['devdsame_cache'], $GLOBALS['devdsame_db_failed']);
     devdsame_get_setting('recent_upload_protection_days');
     if (!empty($GLOBALS['devdsame_db_failed'])) {
-        wp_safe_redirect(add_query_arg(array('page' => DEVDSAME_PAGE, 'mc_tab' => 'settings', 'mc_err' => 'settings'), admin_url('admin.php')));
-        devdsame_db_guard_end();        exit;
+        devdsame_settings_back(array('mc_err' => 'settings'));
+    }
+    // Saved from another tab or by an agent since this page was opened: this form would silently put the old values back.
+    if (!devdsame_settings_lock(true)) {
+        devdsame_settings_back(array('mc_err' => 'busy'));
+    }
+    $mark = devdsame_settings_mark();
+    if (!hash_equals($mark, sanitize_key(devdsame_posted('mc_mark')))) {
+        devdsame_settings_back(array('mc_err' => 'stale', 'mc_mark_now' => $mark)); // the mark of what was compared, not of what comes after
     }
 
     $writes = array();
-    $recent = isset($_POST['mc_recent_days']) ? (int) $_POST['mc_recent_days'] : 30;
-    $writes['recent_upload_protection_days'] = max(1, min(999, $recent));
+    $adjusted = array(); // fields stored differently from what was typed: named on the screen, never silent
+    // "As typed" = the same number: 75.5 stored as 75 is a change, " 75" is not.
+    $as_typed = function ($field, $stored) {
+        $typed = trim(devdsame_posted($field));
+        return is_numeric($typed) && (float) $typed === (float) $stored;
+    };
+    $recent = isset($_POST['mc_recent_days']) && is_numeric($_POST['mc_recent_days']) ? (int) $_POST['mc_recent_days'] : 0;
+    $writes['recent_upload_protection_days'] = max(1, min(999, $recent > 0 ? $recent : devdsame_get_int('recent_upload_protection_days', 30)));
+    if (!$as_typed('mc_recent_days', $writes['recent_upload_protection_days'])) { // also when the field is hidden: the value is stored all the same
+        $adjusted[] = 'recent';
+    }
 
     // Scheduled scan: on/off + writable "every N days".
     $sched_on = !empty($_POST['mc_scheduled_scan_on']);
-    $sched_days = isset($_POST['mc_scheduled_scan_days']) ? (int) $_POST['mc_scheduled_scan_days'] : 7;
-    $writes['scheduled_scan_days'] = $sched_on ? max(1, min(999, $sched_days)) : 0;
+    $sched_days = isset($_POST['mc_scheduled_scan_days']) && is_numeric($_POST['mc_scheduled_scan_days']) ? (int) $_POST['mc_scheduled_scan_days'] : 0;
+    $sched_was = devdsame_get_int('scheduled_scan_days', 0) ?: devdsame_get_int('scheduled_scan_days_last', 0);
+    $writes['scheduled_scan_days_last'] = max(1, min(999, $sched_days > 0 ? $sched_days : ($sched_was > 0 ? $sched_was : 7)));
+    $writes['scheduled_scan_days'] = $sched_on ? $writes['scheduled_scan_days_last'] : 0;
+    if (!$as_typed('mc_scheduled_scan_days', $writes['scheduled_scan_days_last'])) {
+        $adjusted[] = 'scan';
+    }
     $writes['scheduled_scan'] = $sched_on ? 'custom' : 'off';
 
-    $auto = isset($_POST['mc_auto_delete_days']) ? (int) $_POST['mc_auto_delete_days'] : 0;
-    $writes['auto_delete_after_days'] = in_array($auto, array(0, 7, 14, 30), true) ? $auto : 0;
+    $auto = devdsame_posted('mc_auto_delete_days');
+    $writes['auto_delete_after_days'] = in_array($auto, array('0', '7', '14', '30'), true) ? (int) $auto : devdsame_get_int('auto_delete_after_days', 0);
 
-    $threshold = isset($_POST['mc_confidence_threshold']) ? (int) $_POST['mc_confidence_threshold'] : 75;
-    $writes['confidence_threshold'] = max(0, min(100, $threshold));
+    $threshold = isset($_POST['mc_confidence_threshold']) && is_numeric($_POST['mc_confidence_threshold']) ? (int) $_POST['mc_confidence_threshold'] : -1;
+    $writes['confidence_threshold'] = max(0, min(100, $threshold >= 0 ? $threshold : devdsame_get_int('confidence_threshold', 75)));
+    if (!$as_typed('mc_confidence_threshold', $writes['confidence_threshold'])) {
+        $adjusted[] = 'threshold';
+    }
 
     $writes['protect_recent'] = empty($_POST['mc_protect_recent']) ? 0 : 1;
     $writes['protect_woocommerce'] = empty($_POST['mc_protect_woocommerce']) ? 0 : 1;
     $writes['protect_theme_assets'] = empty($_POST['mc_protect_theme_assets']) ? 0 : 1;
 
     // CDN mappings: one "from base url" per line.
-    $cdn_raw = isset($_POST['mc_cdn_mappings']) ? sanitize_textarea_field(wp_unslash($_POST['mc_cdn_mappings'])) : '';
-    $writes['cdn_mappings'] = devdsame_sanitize_cdn_list(preg_split('/\r\n|\r|\n/', $cdn_raw));
+    $cdn_lines = devdsame_posted_lines('mc_cdn_mappings', 'mc_cdn_new');
+    $writes['cdn_mappings'] = devdsame_sanitize_cdn_list($cdn_lines);
+    foreach ($cdn_lines as $line) {
+        $one = array_keys(devdsame_sanitize_cdn_list(array($line)));
+        if (!$one) {
+            $adjusted[] = 'cdn';
+        } elseif ($one[0] !== untrailingslashit($line)) { // "cdn.example.com" gets http:// in front, a space becomes %20
+            $adjusted[] = 'cdnchg';
+        }
+    }
 
     // Never-scan folders: one relative path per line.
-    $nf_raw = isset($_POST['mc_never_scan_folders']) ? sanitize_textarea_field(wp_unslash($_POST['mc_never_scan_folders'])) : '';
-    $writes['never_scan_folders'] = devdsame_sanitize_folder_list(preg_split('/\r\n|\r|\n/', $nf_raw));
+    $nf_lines = devdsame_posted_lines('mc_never_scan_folders', 'mc_folders_new', true);
+    $writes['never_scan_folders'] = devdsame_sanitize_folder_list($nf_lines);
+    foreach ($nf_lines as $line) {
+        if (devdsame_sanitize_folder_list(array($line)) !== array(trim($line, '/'))) { // slashes around a folder are only a spelling; a backslash can be part of its name
+            $adjusted[] = 'folders';
+        }
+    }
 
     // Email notifications: alerts always go to the DevDome ACCOUNT email, so the toggle only
     // arms when the site is connected (the checkbox is frozen in the UI otherwise).
-    $notif_on = !empty($_POST['mc_email_notifications_on']) && '' !== devdsame_connected_account_id();
-    $writes['email_notifications'] = $notif_on ? 1 : 0;
-
-    $notif_freq = isset($_POST['mc_notification_frequency_days']) ? (int) $_POST['mc_notification_frequency_days'] : 7;
-    $writes['notification_frequency_days'] = in_array($notif_freq, array(1, 3, 7, 14, 30), true) ? $notif_freq : 7;
+    // Without an account the form has no fields for it, and a save leaves these settings as they are.
+    if ('1' === devdsame_posted('mc_notif_shown')) {
+        $notif_was = array(devdsame_get_int('email_notifications', 0) ? 1 : 0, devdsame_get_int('notification_frequency_days', 7));
+        $notif_freq = (int) devdsame_posted('mc_notification_frequency_days');
+        $notif = array(empty($_POST['mc_email_notifications_on']) ? 0 : 1, in_array($notif_freq, array(1, 3, 7, 14, 30), true) ? $notif_freq : $notif_was[1]);
+        $notif_for = devdsame_connected_account_id();
+        if ('' !== $notif_for && $notif !== $notif_was && md5((string) $notif_for) !== devdsame_posted('mc_notif_for')) { // the page showed another recipient
+            $adjusted[] = 'notifacc';
+        } elseif ('' !== $notif_for) {
+            list($writes['email_notifications'], $writes['notification_frequency_days']) = $notif;
+        } elseif ($notif !== $notif_was) { // disconnected since the page was opened
+            $adjusted[] = 'notif';
+        }
+    }
 
     $growth_on = !empty($_POST['mc_growth_alert_on']);
-    $growth = isset($_POST['mc_unused_growth_alert_mb']) ? (float) $_POST['mc_unused_growth_alert_mb'] : 0;
-    $growth = max(0, min(1048576, $growth)); // MB; 1 TB cap keeps the byte value sane
-    $writes['unused_growth_alert'] = ($growth_on && $growth > 0) ? (int) round($growth * 1048576) : 0;
+    $growth_typed = isset($_POST['mc_unused_growth_alert_mb']) && is_numeric($_POST['mc_unused_growth_alert_mb']) ? (float) $_POST['mc_unused_growth_alert_mb'] : 0;
+    $growth_was = devdsame_get_int('unused_growth_alert', 0) ?: devdsame_get_int('unused_growth_alert_last', 0);
+    $growth_was = $growth_was > 0 ? $growth_was : 500 * 1048576;
+    // The size that was shown and not touched stays what it is to the byte. A wrong one never switches the alert off.
+    if ($growth_typed <= 0 || $as_typed('mc_unused_growth_alert_mb', devdsame_bytes_as_mb($growth_was))) {
+        $growth = $growth_was;
+    } else {
+        $growth = (int) round(max(0.01, min(1048576, $growth_typed)) * 1048576); // 1 TB cap keeps the byte value sane
+    }
+    $writes['unused_growth_alert'] = $growth_on ? $growth : 0;
+    $writes['unused_growth_alert_last'] = $growth;
+    if (!$as_typed('mc_unused_growth_alert_mb', devdsame_bytes_as_mb($growth))) {
+        $adjusted[] = 'growth';
+    }
 
     // "Saved" only when every value is in the store afterwards (a failed write is reported, not hidden).
-    $failed = devdsame_write_settings($writes);
-    $flag = $failed ? array('mc_err' => 'settings') : array('mc_saved' => '1');
-    wp_safe_redirect(add_query_arg(array_merge(array('page' => DEVDSAME_PAGE, 'mc_tab' => 'settings'), devdsame_db_guard_flag($flag)), admin_url('admin.php')));
-    devdsame_db_guard_end();    exit;
+    $unchanged = true;
+    $failed = devdsame_write_settings($writes, $unchanged);
+    $mark = devdsame_settings_mark(); // still alone: the mark of exactly what this save stored
+    if ($failed) {
+        devdsame_settings_back(array('mc_err' => $unchanged ? 'settings' : 'settingspart'));
+    }
+    $flag = array('mc_saved' => '1', 'mc_mark_now' => $mark);
+    if ($adjusted) {
+        $flag['mc_adj'] = implode('-', array_unique($adjusted));
+    }
+    devdsame_settings_back(devdsame_db_guard_flag($flag));
 }
 
 add_action('admin_init', 'devdsame_handle_settings_save');
@@ -530,8 +651,11 @@ function devdsame_render_dashboard_tab($s)
         <?php if ($saved) : ?>
             <div class="dd-banner dd-banner-ok dd-flash" style="margin-bottom:16px;"><?php esc_html_e('Settings saved.', 'devdome-safe-media-cleaner'); ?></div>
         <?php endif; ?>
-        <?php if (isset($_GET['mc_err']) && $_GET['mc_err'] === 'settings') : // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag from a PRG redirect. ?>
-            <div class="dd-banner dd-banner-error dd-flash" style="margin-bottom:16px;"><?php esc_html_e('Some settings could not be saved (database write failed). The values shown are what is stored now; try again.', 'devdome-safe-media-cleaner'); ?></div>
+        <?php
+        $err_texts = devdsame_settings_errors();
+        $err = isset($_GET['mc_err']) ? sanitize_key(wp_unslash($_GET['mc_err'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- picks one of the fixed texts.
+        if (isset($err_texts[$err])) : ?>
+            <div class="dd-banner dd-banner-error dd-flash" style="margin-bottom:16px;"><?php echo esc_html($err_texts[$err]); ?></div>
         <?php endif; ?>
 
         <?php
@@ -1079,6 +1203,18 @@ function devdsame_render_backup_tab()
 
 /* ----------------------------- settings tab ----------------------------- */
 
+/** Why a save did not go through. The screen prints one of them, the page's script shows the same text. */
+function devdsame_settings_errors()
+{
+    return array(
+        'settings'     => __('The settings could not be saved (database write failed). Nothing changed; try again.', 'devdome-safe-media-cleaner'),
+        'settingspart' => __('The settings could not be saved completely (database write failed), and some of them did change. The values shown are what is stored now; check them and save again.', 'devdome-safe-media-cleaner'),
+        'busy'         => __('Nothing was saved: another save of these settings is running. Try again in a moment.', 'devdome-safe-media-cleaner'),
+        'stale'        => __('Nothing was saved: the settings were changed somewhere else (another tab, another administrator or an AI agent) after you opened this page. The stored settings are shown now. To copy what you typed, go back in your browser.', 'devdome-safe-media-cleaner'),
+        'partial'      => __('Nothing was saved: the server received only a part of this form. Reload the page and try again. If it keeps happening, a security plugin or a server limit (max_input_vars, post_max_size) cuts the request: ask your host.', 'devdome-safe-media-cleaner'),
+    );
+}
+
 function devdsame_render_settings_tab()
 {
     $recent = devdsame_get_int('recent_upload_protection_days', 30);
@@ -1087,22 +1223,49 @@ function devdsame_render_settings_tab()
         $old = (string) devdsame_get_setting('scheduled_scan', 'off');
         $sched_days = $old === 'weekly' ? 7 : ($old === 'monthly' ? 30 : 0);
     }
+    $sched_show = $sched_days ?: (devdsame_get_int('scheduled_scan_days_last', 0) ?: 7); // off keeps the last interval in the field
     $auto = devdsame_get_int('auto_delete_after_days', 0);
     $threshold = devdsame_get_int('confidence_threshold', 75);
+    $mark = devdsame_settings_mark();
     $cdn = devdsame_get_array('cdn_mappings');
     $nf = devdsame_get_array('never_scan_folders');
     $growth_b = devdsame_get_int('unused_growth_alert', 0);
-    $growth_mb = $growth_b > 0 ? round($growth_b / 1048576) : 500;
+    $growth_show = $growth_b ?: devdsame_get_int('unused_growth_alert_last', 0);
+    $growth_mb = $growth_show > 0 ? devdsame_bytes_as_mb($growth_show) : 500;
     if (!empty($GLOBALS['devdsame_db_failed'])) {
         // Defaults are not the settings: a form filled with blanks would wipe the CDN and never-scan lists on save.
         echo '<div class="max-w-5xl px-6 py-6"><div class="dd-banner dd-banner-error">' . esc_html__('The settings could not be read (database error). Nothing is shown or changed; reload the page to try again.', 'devdome-safe-media-cleaner') . '</div></div>';
         return;
     }
+    // What was stored differently from what was typed. The flag only picks from these fixed names.
+    $adj = isset($_GET['mc_saved'], $_GET['mc_adj']) ? explode('-', sanitize_key(wp_unslash($_GET['mc_adj']))) : array(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag from a PRG redirect, sanitized.
+    $adj_lines = array_intersect_key(array(
+        /* translators: %d is a number of days. */
+        'recent'    => sprintf(__('Skip uploads from the last: use 1 to 999 days. Saved as %d.', 'devdome-safe-media-cleaner'), (int) $recent),
+        /* translators: %d is a number of days. */
+        'scan'      => sprintf(__('Scan every: use 1 to 999 days. Saved as %d.', 'devdome-safe-media-cleaner'), (int) $sched_show),
+        /* translators: %d is a number from 0 to 100. */
+        'threshold' => sprintf(__('Confidence threshold: use 0 to 100. Saved as %d.', 'devdome-safe-media-cleaner'), (int) $threshold),
+        /* translators: %s is a size in megabytes. */
+        'growth'    => sprintf(__('Alert when above: use a number of MB from 0.01 to 1048576, with at most two decimals. Saved as %s MB.', 'devdome-safe-media-cleaner'), (string) $growth_mb),
+        'cdn'       => __('CDN domains: a line that is not a full web address (https://...) was not saved.', 'devdome-safe-media-cleaner'),
+        'cdnchg'    => __('CDN domains: an address was saved in its full spelling (http:// in front, %20 for a space). Check the list below.', 'devdome-safe-media-cleaner'),
+        'notif'     => __('Monitoring and email alerts: not changed, because this site is not connected to a DevDome account any more. Connect it again to change them.', 'devdome-safe-media-cleaner'),
+        'notifacc'  => __('Monitoring and email alerts: not changed, because this site was connected to another DevDome account after you opened the page. Check the address shown now, then save again.', 'devdome-safe-media-cleaner'),
+        'folders'   => __('Never scan folders: a line was changed or left out, because it is not a folder name inside /uploads.', 'devdome-safe-media-cleaner'),
+    ), array_flip($adj));
+    if ($adj_lines) {
+        echo '<div class="max-w-5xl px-6 pt-6"><div class="dd-banner dd-banner-error" id="mc-save-adjusted" role="alert"><strong>' . esc_html__('Saved, but not everything as you typed it:', 'devdome-safe-media-cleaner') . '</strong><br>' . wp_kses(implode('<br>', array_map('esc_html', $adj_lines)), array('br' => array())) . '</div></div>';
+    }
     // The save redirect lands HERE: say what happened on this tab too (the Overview shows the same flags).
     if (isset($_GET['mc_saved'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag from a PRG redirect.
         echo '<div class="max-w-5xl px-6 pt-6"><div class="dd-banner dd-banner-ok dd-flash">' . esc_html__('Settings saved.', 'devdome-safe-media-cleaner') . '</div></div>';
-    } elseif (isset($_GET['mc_err']) && $_GET['mc_err'] === 'settings') { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- compared against a fixed value.
-        echo '<div class="max-w-5xl px-6 pt-6"><div class="dd-banner dd-banner-error dd-flash">' . esc_html__('The settings could not be saved (database write failed). Nothing changed; try again.', 'devdome-safe-media-cleaner') . '</div></div>';
+    } else {
+        $err = isset($_GET['mc_err']) ? sanitize_key(wp_unslash($_GET['mc_err'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- picks one of the fixed texts below.
+        $err_texts = devdsame_settings_errors();
+        if (isset($err_texts[$err])) {
+            echo '<div class="max-w-5xl px-6 pt-6"><div class="dd-banner dd-banner-error" id="mc-save-error" role="alert">' . esc_html($err_texts[$err]) . '</div></div>';
+        }
     }
     $notif_on = devdsame_get_int('email_notifications', 0);
     $notif_freq = devdsame_get_int('notification_frequency_days', 7);
@@ -1127,8 +1290,11 @@ function devdsame_render_settings_tab()
                 }
             ?></div>
         <?php endif; ?>
-        <form method="post">
+        <form method="post" action="<?php echo esc_url(admin_url('admin.php?page=' . DEVDSAME_PAGE . '&mc_tab=settings&mc_form=1')); ?>" novalidate>
             <?php wp_nonce_field('devdsame_settings', '_mcsn'); ?>
+            <input type="hidden" name="mc_mark" value="<?php echo esc_attr($mark); ?>">
+            <input type="hidden" name="mc_notif_shown" value="<?php echo devdsame_connected_account_id() ? '1' : '0'; ?>">
+            <input type="hidden" name="mc_notif_for" value="<?php echo esc_attr(devdsame_connected_account_id() ? md5((string) devdsame_connected_account_id()) : ''); ?>">
             <div class="dd-card">
                 <div class="dd-sec-head"><span class="dashicons dashicons-email dd-ico"></span><h2 class="dd-h2"><?php esc_html_e('DevDome Monitoring', 'devdome-safe-media-cleaner'); ?></h2></div>
                 <?php if (!$mc_account_id) : ?>
@@ -1201,7 +1367,7 @@ function devdsame_render_settings_tab()
                     </tr>
                     <tr data-mc-showif="mc_scheduled_scan_on">
                         <th class="dd-th"><?php esc_html_e('Scan every', 'devdome-safe-media-cleaner'); ?></th>
-                        <td class="dd-td"><input type="number" min="1" max="999" name="mc_scheduled_scan_days" value="<?php echo (int) max(1, $sched_days ?: 7); ?>" class="dd-input" style="width:70px;margin-right:6px;"> <?php esc_html_e('days', 'devdome-safe-media-cleaner'); ?>
+                        <td class="dd-td"><input type="number" min="1" max="999" name="mc_scheduled_scan_days" value="<?php echo (int) $sched_show; ?>" class="dd-input" style="width:70px;margin-right:6px;"> <?php esc_html_e('days', 'devdome-safe-media-cleaner'); ?>
                             <p class="dd-hint">7 days is a good default for most sites. <?php $tip(__('How many days between automatic scans.', 'devdome-safe-media-cleaner')); ?></p>
                         </td>
                     </tr>
@@ -1226,7 +1392,7 @@ function devdsame_render_settings_tab()
                     </tr>
                     <tr data-mc-showif="mc_growth_alert_on">
                         <th class="dd-th"><?php esc_html_e('Alert when above', 'devdome-safe-media-cleaner'); ?></th>
-                        <td class="dd-td"><input type="number" step="1" min="1" name="mc_unused_growth_alert_mb" value="<?php echo esc_attr($growth_mb); ?>" class="dd-input" style="width:90px;margin-right:6px;"> MB
+                        <td class="dd-td"><input type="number" step="0.01" min="0.01" max="1048576" name="mc_unused_growth_alert_mb" value="<?php echo esc_attr($growth_mb); ?>" class="dd-input" style="width:90px;margin-right:6px;"> MB
                             <p class="dd-hint">The size of unused media that triggers the alert. <?php $tip(__('The alert fires once unused media passes this size.', 'devdome-safe-media-cleaner')); ?></p>
                         </td>
                     </tr>
@@ -1277,7 +1443,7 @@ function devdsame_render_settings_tab()
                         <td class="dd-td">
                             <div class="mc-chips">
                                 <div style="display:flex;gap:8px;align-items:flex-start;">
-                                    <textarea rows="3" class="dd-textarea mc-list-in" placeholder="https://cdn.example.com/wp-content/uploads &mdash; <?php esc_attr_e('one per line', 'devdome-safe-media-cleaner'); ?>" autocomplete="off" style="flex:1;width:100%;"></textarea>
+                                    <textarea name="mc_cdn_new" rows="3" class="dd-textarea mc-list-in" placeholder="https://cdn.example.com/wp-content/uploads &mdash; <?php esc_attr_e('one per line', 'devdome-safe-media-cleaner'); ?>" autocomplete="off" style="flex:1;width:100%;"></textarea>
                                     <button type="button" class="dd-list-addbtn mc-chip-add"><?php esc_html_e('Add', 'devdome-safe-media-cleaner'); ?></button>
                                 </div>
                                 <div class="mc-chip-list"></div>
@@ -1291,7 +1457,7 @@ function devdsame_render_settings_tab()
                         <td class="dd-td">
                             <div class="mc-chips">
                                 <div style="display:flex;gap:8px;align-items:flex-start;">
-                                    <textarea rows="3" class="dd-textarea mc-list-in" placeholder="<?php esc_attr_e("woocommerce_uploads\ngallery-import\none folder per line, relative to /uploads", 'devdome-safe-media-cleaner'); ?>" autocomplete="off" style="flex:1;width:100%;"></textarea>
+                                    <textarea name="mc_folders_new" rows="3" class="dd-textarea mc-list-in" placeholder="<?php esc_attr_e("woocommerce_uploads\ngallery-import\none folder per line, relative to /uploads", 'devdome-safe-media-cleaner'); ?>" autocomplete="off" style="flex:1;width:100%;"></textarea>
                                     <button type="button" class="dd-list-addbtn mc-chip-add"><?php esc_html_e('Add', 'devdome-safe-media-cleaner'); ?></button>
                                 </div>
                                 <div class="mc-chip-list"></div>
@@ -1312,6 +1478,7 @@ function devdsame_render_settings_tab()
                     </div>
                 </div>
             </footer>
+            <input type="hidden" name="mc_form_end" value="1">
         </form>
     </div>
     <?php

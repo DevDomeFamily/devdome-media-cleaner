@@ -1307,14 +1307,14 @@ function devdcorev1_hub_handle_connect_go()
         'wp_nonce'     => wp_create_nonce('devdcorev1_connect_complete_' . $rt),
         'inventory'    => $inventory_v, // bound to this request and this user; a parallel attempt cannot lend it (Codex 1.7.6 round 1)
         'rev'          => $rev,
-    ), 60 * MINUTE_IN_SECONDS);
+    ), 2 * HOUR_IN_SECONDS); // one hour to approve at devdome.com plus the hour the server then waits for the claim (1.7.19)
     if (!is_array(get_transient('devdcorev1_connrt_' . $rt))) { // the request must be on record before the browser leaves (1.7.18, audit CORE-P1-14)
         delete_option('devdcorev1_connect_started');
         wp_safe_redirect(add_query_arg(array('dd_error' => 'start', 'dd_why' => rawurlencode('the database did not keep the connect request')), $tools));
         exit;
     }
     if ('' !== $return) {
-        set_transient('devdcorev1_connret_' . $rt, $return, 60 * MINUTE_IN_SECONDS);
+        set_transient('devdcorev1_connret_' . $rt, $return, 2 * HOUR_IN_SECONDS);
     }
     // The hub re-asks the server for this request while it is alive (devdcorev1_hub_maybe_poll_connect).
     update_option('devdcorev1_connrt_last', array('rt' => $rt, 'user_id' => get_current_user_id(), 'at' => time()), false);

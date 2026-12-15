@@ -318,7 +318,10 @@
         var addBtn = box.querySelector('.mc-chip-add');
         var list = box.querySelector('.mc-chip-list');
         if (!ta || !input || !addBtn || !list) { return; }
-        function items() { return ta.value.split(/\n/).map(function (s) { return s.trim(); }).filter(Boolean); }
+        // A folder line keeps its outer spaces until the server has said that it cannot store them.
+        var tidy = function (s) { return ta.name === 'mc_never_scan_folders' ? s.replace(/\r$/, '') : s.trim(); };
+        function lines(text) { return text.split(/\n/).map(tidy).filter(Boolean); }
+        function items() { return lines(ta.value); }
         function render() {
             list.innerHTML = '';
             var it = items();
@@ -350,10 +353,10 @@
             list.appendChild(wrap);
         }
         function add() {
-            var lines = input.value.split(/\n/).map(function (s) { return s.trim(); }).filter(Boolean);
-            if (!lines.length) { return; }
+            var typed = lines(input.value);
+            if (!typed.length) { return; }
             var it = items();
-            lines.forEach(function (v) { if (it.indexOf(v) === -1) { it.push(v); } });
+            typed.forEach(function (v) { if (it.indexOf(v) === -1) { it.push(v); } });
             ta.value = it.join('\n');
             input.value = '';
             input.rows = 3;
@@ -372,29 +375,62 @@
     if (settingsForm) {
         settingsForm.addEventListener('submit', function (e) {
             e.preventDefault();
+            // Typed but not added yet: added now, a Save never leaves it behind.
+            settingsForm.querySelectorAll('.mc-chips').forEach(function (box) {
+                var input = box.querySelector('textarea.mc-list-in'), btn = box.querySelector('.mc-chip-add');
+                if (input && btn && input.value.trim()) { btn.click(); }
+            });
+            // The form is novalidate on purpose: the browser's own check refuses the Save without a word when the wrong
+            // value sits in a field that is hidden at the moment. A wrong value that can be seen is pointed at here; the
+            // server corrects the others and says so.
+            var wrong = Array.prototype.filter.call(settingsForm.elements, function (el) { return el.willValidate && !el.validity.valid && el.getClientRects().length; })[0];
+            if (wrong) { wrong.reportValidity(); return; }
             var fd = new FormData(settingsForm);
             fd.append('devdsame_settings_save', '1');
+            // Until the answer is here nothing can be typed: what is on the screen is what was sent.
+            settingsForm.inert = true;
             // "Saved." only once the server said so (its PRG redirect carries mc_saved=1;
             // a failed write comes back as mc_err=settings, a lost nonce as an error page).
             var note = document.getElementById('mc-saved-note');
             var submit = settingsForm.querySelector('button[type="submit"], input[type="submit"]');
             if (submit) { submit.disabled = true; }
-            var fail = function (msg) {
+            var done = function () {
+                settingsForm.inert = false;
                 if (submit) { submit.disabled = false; }
+            };
+            var fail = function (msg) {
+                done();
                 alert(msg);
             };
-            fetch(window.location.href, { method: 'POST', body: fd, credentials: 'same-origin', redirect: 'follow' }).then(function (r) {
-                if (submit) { submit.disabled = false; }
-                if (r.ok && /[?&]mc_saved=1(&|$)/.test(r.url || '')) {
-                    if (note) {
-                        note.style.display = 'inline';
-                        setTimeout(function () { note.style.display = 'none'; }, 2600);
+            fetch(settingsForm.getAttribute('action'), { method: 'POST', body: fd, credentials: 'same-origin', redirect: 'follow' }).then(function (r) {
+                return r.text().then(function (html) {
+                    var page = new DOMParser().parseFromString(html, 'text/html');
+                    // Where the redirect went, or where it would have gone when something on the site stopped it.
+                    var link = page.querySelector('a.mc-continue'), at = link ? link.getAttribute('href') : (r.url || '');
+                    // The mark of what this save stored. The page that came back can already show a newer change.
+                    var now = /[?&]mc_mark_now=([0-9a-f]+)/.exec(at), mine = settingsForm.querySelector('input[name="mc_mark"]');
+                    if (r.ok && /[?&]mc_saved=1(&|$)/.test(at)) {
+                        if (link || /[?&]mc_adj=/.test(at)) { window.location.href = at; return; } // something was stored differently: that page says what
+                        if (now && mine) { mine.value = now[1]; }
+                        done();
+                        if (note) {
+                            note.style.display = 'inline';
+                            setTimeout(function () { note.style.display = 'none'; }, 2600);
+                        }
+                        return;
                     }
-                    return;
-                }
-                fail(/[?&]mc_err=settings(&|$)/.test(r.url || '')
-                    ? 'Some settings could not be saved (database write failed). Reload the page to see what is stored.'
-                    : 'The settings could not be saved (your session may have expired). Reload the page and try again.');
+                    if (/[?&]mc_err=stale(&|$)/.test(at)) {
+                        if (now && mine) { mine.value = now[1]; }
+                        fail('Nothing was saved: the settings were changed somewhere else (another tab, another administrator or an AI agent) '
+                            + 'after you opened this page. What you typed is still here. Press Save Settings again '
+                            + 'to store it over the other change, or reload the page to see what is stored now.');
+                        return;
+                    }
+                    var why = page.getElementById('mc-save-error');
+                    fail(why ? why.textContent : (/[?&]mc_err=/.test(at) && link ? 'The settings were not saved. ' + link.textContent : /[?&]mc_err=db(&|$)/.test(at)
+                        ? 'A database query failed while the settings were saved. Reload the page to see what is stored.'
+                        : 'The settings could not be saved (your session may have expired). Reload the page and try again.'));
+                });
             }).catch(function () { fail('The settings could not be saved (network error). Try again.'); });
         });
     }

@@ -73,7 +73,7 @@ if (!class_exists('DEVDCOREV1_Loader')) {
 // An incomplete copy (cut off in the middle of an upload) tells nobody about itself (Codex round 2): an older loader
 // class would pick its entry file and end the request on the first file that is missing.
 if (devdcorev1_loader_complete(__DIR__)) {
-    DEVDCOREV1_Loader::register('1.7.18', __DIR__ . '/devdome-core.php');
+    DEVDCOREV1_Loader::register('1.7.19', __DIR__ . '/devdome-core.php');
 }
 
 /*
@@ -84,7 +84,7 @@ if (devdcorev1_loader_complete(__DIR__)) {
  * loader class picked a copy it could not read, the newest readable copy is loaded instead.
  */
 if (devdcorev1_loader_complete(__DIR__)) {
-    $GLOBALS['devdcorev1_copies'][] = array('1.7.18', __DIR__);
+    $GLOBALS['devdcorev1_copies'][] = array('1.7.19', __DIR__);
 }
 
 if (!function_exists('devdcorev1_loader_copies')) {
